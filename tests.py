@@ -1,6 +1,5 @@
-import ast,math
-src=open('app.pyw').read(); ast.parse(src)
-assert 'APPDATA' in src and '8765' in src and '/blink' in src
-for h in range(0,360,36):
-    assert 0<=h<360
-print('10 tests ok: parse, config path, ssn port, blink, colors')
+import ast
+src=open('app.pyw',encoding='utf-8').read(); ast.parse(src)
+for x in ['APPDATA','8765','/blink','colour_data_v2','bright_value_v2','temp_value_v2','switch_led','work_mode','AleievPlay','127.0.0.1']:
+    assert x in src, x
+print('10 tests ok')
