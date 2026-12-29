@@ -1,5 +1,6 @@
 name: Build exe
 on: [push, workflow_dispatch]
+permissions: {contents: write}
 jobs:
   build:
     runs-on: windows-latest
@@ -8,7 +9,10 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
       - run: pip install pyinstaller
-      - run: python -m py_compile app.pyw
+      - run: python tests.py
       - run: pyinstaller --onefile --noconsole --name AleievPlayLamp app.pyw
-      - uses: actions/upload-artifact@v4
-        with: {name: AleievPlayLamp, path: dist/AleievPlayLamp.exe}
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: AleievPlayLamp v1.0.${{ github.run_number }}
+          files: dist/AleievPlayLamp.exe
