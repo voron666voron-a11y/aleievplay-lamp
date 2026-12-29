@@ -59,6 +59,11 @@ def slider(label,frm,to,val):
     tk.Label(root,text=label,bg="#14161A",fg="#F2E8D5").pack()
     sc=tk.Scale(root,from_=frm,to=to,orient="horizontal",length=360,bg="#14161A",fg="#F2E8D5",highlightthickness=0); sc.set(val); sc.pack(); return sc
 br=slider("Яркость",10,1000,cfg.get("bright",1000)); tp=slider("Температура: тёплый ← → холодный",0,1000,cfg.get("temp",350))
+live=[0]
+def live_white(*a):
+    if time.time()-live[0]>0.4:
+        live[0]=time.time(); do([{"code":"work_mode","value":"white"},{"code":"bright_value_v2","value":int(br.get())},{"code":"temp_value_v2","value":int(tp.get())}],"Белый")
+br.config(command=live_white); tp.config(command=live_white)
 row=tk.Frame(root,bg="#14161A"); row.pack(pady=8)
 tk.Button(row,text="Белый свет",bg="#D98E4A",font=("Segoe UI",11,"bold"),command=lambda:do([{"code":"switch_led","value":True},{"code":"work_mode","value":"white"},{"code":"bright_value_v2","value":int(br.get())},{"code":"temp_value_v2","value":int(tp.get())}],"Белый")).pack(side="left",padx=4)
 tk.Button(row,text="Мигнуть",bg="#2F5D50",fg="white",command=lambda:do([{"code":"work_mode","value":"colour"},{"code":"colour_data_v2","value":{"h":280,"s":1000,"v":1000}}],"Миг")).pack(side="left",padx=4)
