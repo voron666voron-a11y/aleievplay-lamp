@@ -1,4 +1,4 @@
-# AleievPlay Лампа 2.0.0 — управление Tuya-лампой для стрима.
+# AleievPlay Лампа 2.0.1 — управление Tuya-лампой для стрима.
 # Ключи и настройки хранятся только на этом компьютере:
 #   %APPDATA%\AleievPlayLamp\config.json  (совместимо с версиями 1.x)
 import colorsys
@@ -30,7 +30,7 @@ except ImportError:  # понятная подсказка вместо трей
         "pip install customtkinter")
     raise SystemExit(1)
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 BASE = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "AleievPlayLamp")
 CFG = os.path.join(BASE, "config.json")
 BACK = os.path.join(BASE, "backups")
@@ -829,7 +829,7 @@ class App(ctk.CTk):
               11, FAINT).pack(anchor="w", padx=4, pady=(12, 0))
 
     # ---------- состояние и синхронизация интерфейса ----------
-    def state(self):
+    def lamp_state(self):
         return {k: self.cfg[k] for k in
                 ("power", "mode", "bright", "temp", "hue", "sat")}
 
@@ -1052,7 +1052,7 @@ class App(ctk.CTk):
 
     def send_current(self, msg):
         self.cfg["power"] = True
-        self.send(state_commands(self.state()), msg)
+        self.send(state_commands(self.lamp_state()), msg)
 
     def debounce_send(self, msg):
         if self._debounce_id:
@@ -1084,7 +1084,7 @@ class App(ctk.CTk):
     def on_power(self):
         self.cfg["power"] = bool(self.power_switch.get())
         if self.cfg["power"]:
-            self.send(state_commands(self.state()), "Лампа включена")
+            self.send(state_commands(self.lamp_state()), "Лампа включена")
         else:
             self.send([{"code": "switch_led", "value": False}], "Лампа выключена")
         self.refresh_labels()
@@ -1217,7 +1217,7 @@ class App(ctk.CTk):
         if name in PRESETS:
             self.toast("Такое имя уже есть у встроенного пресета", ok=False)
             return
-        self.cfg.setdefault("custom_presets", {})[name] = self.state()
+        self.cfg.setdefault("custom_presets", {})[name] = self.lamp_state()
         self.custom_name.delete(0, "end")
         self.refresh_custom_presets()
         self.save_all(f"Пресет «{name}» сохранён ✓")
@@ -1363,7 +1363,7 @@ class App(ctk.CTk):
                     self.effect_stop.set()
                     self.effect_name = None
                 self.collect_conn()
-                plan = event_plan(self.cfg["action"], self.state(),
+                plan = event_plan(self.cfg["action"], self.lamp_state(),
                                   self.cfg["event_duration_ms"],
                                   self.cfg["event_repeats"],
                                   self.cfg["event_return"])

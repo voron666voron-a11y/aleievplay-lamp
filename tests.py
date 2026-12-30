@@ -1,4 +1,4 @@
-# Тесты AleievPlay Лампа 2.0.0: чистые функции без живой лампы и без окна.
+# Тесты AleievPlay Лампа 2.0.1: чистые функции без живой лампы и без окна.
 import ast
 import importlib.machinery
 import os
@@ -10,7 +10,7 @@ ast.parse(src)
 app = importlib.machinery.SourceFileLoader("lamp_app", "app.pyw").load_module()
 
 # версия и совместимость адресов/команд с 1.x
-assert app.VERSION == "2.0.0"
+assert app.VERSION == "2.0.1"
 for x in ["APPDATA", "8765", "/blink", "/tikfinity", "/event", "/color", "/white",
           "/health", "colour_data_v2", "bright_value_v2", "temp_value_v2",
           "switch_led", "work_mode", "backups", "Проверить связь", "Тест события",
@@ -109,3 +109,9 @@ _, sig = tuya.sign("GET", "/v1.0/token?grant_type=1")
 assert len(sig) == 64 and sig == sig.upper()
 
 print("lamp tests ok")
+
+# регрессия 2.0.0: метод App.state перекрывал Tk.state() и exe падал при старте на Windows
+assert "def state(self)" not in src
+assert hasattr(app.App, "lamp_state")
+assert app.App.state.__qualname__.split(".")[0] in ("CTk", "Tk", "Misc", "Wm"), app.App.state.__qualname__
+print("regression state ok")
