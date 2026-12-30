@@ -1,6 +1,7 @@
 name: Build exe
 on: [push, workflow_dispatch]
-permissions: {contents: write}
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: windows-latest
@@ -8,11 +9,22 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - run: pip install pyinstaller
+      - run: pip install -r requirements.txt pyinstaller
+      - run: python -m py_compile app.pyw
       - run: python tests.py
-      - run: pyinstaller --onefile --noconsole --name AleievPlayLamp app.pyw
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: AleievPlayLamp v1.0.${{ github.run_number }}
-          files: dist/AleievPlayLamp.exe
+      - run: pyinstaller --onefile --noconsole --name AleievPlayLamp --collect-all customtkinter app.pyw
+      - uses: actions/upload-artifact@v4
+        with: {name: AleievPlayLamp, path: dist/AleievPlayLamp.exe}
+      - name: Publish release with exe
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep -oE 'VERSION = "[0-9.]+"' app.pyw | grep -oE '[0-9.]+' | head -1)
+          TAG="v$VERSION"
+          NOTES="AleievPlay Lamp $VERSION — полностью новый чёрно-болотный интерфейс: разделы Лампа / События / Подключение / Настройки, микроконтроль яркости, температуры в кельвинах и цвета (круг, HSV, HEX), пресеты и свои пресеты, эффекты Пульс/Радуга/Мигание, события с длительностью, повторами и кулдауном, журнал действий. Скачай AleievPlayLamp.exe и запусти. Ключи Tuya вставляются один раз в программе и хранятся только на твоём компьютере."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/AleievPlayLamp.exe --clobber
+          else
+            gh release create "$TAG" dist/AleievPlayLamp.exe --title "AleievPlay Lamp $VERSION" --notes "$NOTES"
+          fi
