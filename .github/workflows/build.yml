@@ -12,7 +12,7 @@ jobs:
       - run: pip install -r requirements.txt pyinstaller
       - run: python -m py_compile app.pyw
       - run: python tests.py
-      - run: pyinstaller --onefile --noconsole --name AleievPlayLamp --collect-all customtkinter app.pyw
+      - run: pyinstaller --onefile --noconsole --name AleievPlayLamp --collect-all customtkinter --collect-all pystray app.pyw
       - uses: actions/upload-artifact@v4
         with: {name: AleievPlayLamp, path: dist/AleievPlayLamp.exe}
       - name: Publish release with exe
