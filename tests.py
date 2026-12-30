@@ -1,4 +1,4 @@
-# Тесты AleievPlay Лампа 2.0.1: чистые функции без живой лампы и без окна.
+# Тесты AleievPlay Лампа 2.0.2: чистые функции без живой лампы и без окна.
 import ast
 import importlib.machinery
 import os
@@ -10,7 +10,7 @@ ast.parse(src)
 app = importlib.machinery.SourceFileLoader("lamp_app", "app.pyw").load_module()
 
 # версия и совместимость адресов/команд с 1.x
-assert app.VERSION == "2.0.1"
+assert app.VERSION == "2.0.2"
 for x in ["APPDATA", "8765", "/blink", "/tikfinity", "/event", "/color", "/white",
           "/health", "colour_data_v2", "bright_value_v2", "temp_value_v2",
           "switch_led", "work_mode", "backups", "Проверить связь", "Тест события",
@@ -115,3 +115,70 @@ assert "def state(self)" not in src
 assert hasattr(app.App, "lamp_state")
 assert app.App.state.__qualname__.split(".")[0] in ("CTk", "Tk", "Misc", "Wm"), app.App.state.__qualname__
 print("regression state ok")
+
+# трей и автозапуск 2.0.2
+assert app.DEF["close_to_tray"] is False and app.DEF["autostart"] is False
+c = app.merge_config(old)  # старый конфиг без новых ключей
+assert c["close_to_tray"] is False and c["autostart"] is False
+c = app.merge_config({**old, "close_to_tray": 1, "autostart": "yes"})
+assert c["close_to_tray"] is True and c["autostart"] is True
+
+# план закрытия окна
+assert app.close_action(True, True) == "tray"
+assert app.close_action(True, False) == "exit"
+assert app.close_action(False, True) == "exit"
+assert app.close_action(False, False) == "exit"
+
+# команда автозапуска: exe и запуск из кода
+assert app.autostart_command(r"C:\Apps\AleievPlayLamp.exe", frozen=True) == \
+    r'"C:\Apps\AleievPlayLamp.exe"'
+assert app.autostart_command(r"C:\Python312\python.exe", frozen=False,
+                             script=r"C:\Apps\app.pyw") == \
+    r'"C:\Python312\pythonw.exe" "C:\Apps\app.pyw"'
+assert app.autostart_command(r"C:\Python312\pythonw.exe", frozen=False,
+                             script=r"C:\My Apps\app.pyw") == \
+    r'"C:\Python312\pythonw.exe" "C:\My Apps\app.pyw"'
+
+# реестр на моке winreg: включить, прочитать, выключить, выключить ещё раз
+class FakeKey:
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+class FakeWinreg:
+    HKEY_CURRENT_USER = "HKCU"; KEY_READ = 1; KEY_SET_VALUE = 2; REG_SZ = 1
+    def __init__(self): self.store = {}
+    def OpenKey(self, root, path, reserved, access):
+        assert root == "HKCU"
+        assert path == r"Software\Microsoft\Windows\CurrentVersion\Run"
+        return FakeKey()
+    def QueryValueEx(self, key, name):
+        if name not in self.store:
+            raise FileNotFoundError(name)
+        return self.store[name], self.REG_SZ
+    def SetValueEx(self, key, name, reserved, typ, value):
+        assert typ == self.REG_SZ
+        self.store[name] = value
+    def DeleteValue(self, key, name):
+        if name not in self.store:
+            raise FileNotFoundError(name)
+        del self.store[name]
+
+fake = FakeWinreg()
+assert app.autostart_enabled(reg=fake) is False
+app.set_autostart(True, reg=fake, command=r'"C:\Apps\AleievPlayLamp.exe"')
+assert fake.store == {"AleievPlayLamp": r'"C:\Apps\AleievPlayLamp.exe"'}
+assert app.autostart_enabled(reg=fake) is True
+app.set_autostart(False, reg=fake)
+assert app.autostart_enabled(reg=fake) is False
+app.set_autostart(False, reg=fake)  # повторное выключение не падает
+
+# иконка трея генерируется, если Pillow есть
+if app.Image is not None:
+    icon = app.make_tray_icon_image(64)
+    assert icon.size == (64, 64) and icon.mode == "RGBA"
+
+# методы трея/автозапуска не перекрывают Tk/CTk
+for name in ("ensure_tray", "hide_to_tray", "show_from_tray", "quit_app",
+             "on_close_to_tray_toggle", "on_autostart_toggle"):
+    assert hasattr(app.App, name), name
+print("tray/autostart tests ok")

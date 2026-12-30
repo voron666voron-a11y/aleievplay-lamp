@@ -1,4 +1,4 @@
-# AleievPlay Лампа 2.0.1 — управление Tuya-лампой для стрима.
+# AleievPlay Лампа 2.0.2 — управление Tuya-лампой для стрима.
 # Ключи и настройки хранятся только на этом компьютере:
 #   %APPDATA%\AleievPlayLamp\config.json  (совместимо с версиями 1.x)
 import colorsys
@@ -6,9 +6,11 @@ import hashlib
 import hmac
 import json
 import math
+import ntpath
 import os
 import queue
 import shutil
+import sys
 import threading
 import time
 import urllib.parse
@@ -30,7 +32,16 @@ except ImportError:  # понятная подсказка вместо трей
         "pip install customtkinter")
     raise SystemExit(1)
 
-VERSION = "2.0.1"
+try:  # трей необязателен: без pystray/Pillow программа работает как раньше
+    import pystray
+    from PIL import Image, ImageDraw
+    TRAY_AVAILABLE = True
+except Exception:
+    pystray = None
+    Image = ImageDraw = None
+    TRAY_AVAILABLE = False
+
+VERSION = "2.0.2"
 BASE = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "AleievPlayLamp")
 CFG = os.path.join(BASE, "config.json")
 BACK = os.path.join(BASE, "backups")
@@ -58,6 +69,8 @@ DEF = {
     "event_return": "previous",          # previous | white
     "effect_speed": 5,
     "custom_presets": {}, "recent_colors": [],
+    # новое в 2.0.2: трей и автозапуск, по умолчанию выключены
+    "close_to_tray": False, "autostart": False,
 }
 PRESETS = {  # имя: (яркость, температура) — те же, что в 1.x
     "Стрим": (1000, 350), "Тёплый вечер": (650, 80), "Нейтральный": (850, 500),
@@ -105,7 +118,93 @@ def merge_config(data):
         c["custom_presets"] = {}
     if not isinstance(c["recent_colors"], list):
         c["recent_colors"] = []
+    c["close_to_tray"] = bool(c["close_to_tray"])
+    c["autostart"] = bool(c["autostart"])
     return c
+
+
+AUTOSTART_VALUE = "AleievPlayLamp"
+AUTOSTART_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def is_windows():
+    return sys.platform.startswith("win")
+
+
+def autostart_command(executable=None, frozen=None, script=None):
+    """Команда автозапуска: exe как есть, из кода — pythonw.exe + app.pyw."""
+    exe = executable or sys.executable
+    if frozen is None:
+        frozen = bool(getattr(sys, "frozen", False))
+    if frozen:
+        return f'"{exe}"'
+    folder, name = ntpath.split(exe)
+    if name.lower() == "python.exe":
+        exe = ntpath.join(folder, "pythonw.exe")
+    script = script or os.path.abspath(__file__)
+    return f'"{exe}" "{script}"'
+
+
+def _winreg(reg=None):
+    if reg is not None:
+        return reg
+    if not is_windows():
+        raise OSError("Автозапуск доступен только на Windows")
+    import winreg
+    return winreg
+
+
+def autostart_enabled(reg=None):
+    """Реальное состояние автозапуска из реестра Windows."""
+    reg = _winreg(reg)
+    try:
+        with reg.OpenKey(reg.HKEY_CURRENT_USER, AUTOSTART_RUN_KEY, 0,
+                         reg.KEY_READ) as key:
+            value, _ = reg.QueryValueEx(key, AUTOSTART_VALUE)
+            return bool(str(value).strip())
+    except FileNotFoundError:
+        return False
+
+
+def set_autostart(enabled, reg=None, command=None):
+    """Включить/выключить автозапуск в реестре Run, применяется сразу."""
+    reg = _winreg(reg)
+    with reg.OpenKey(reg.HKEY_CURRENT_USER, AUTOSTART_RUN_KEY, 0,
+                     reg.KEY_SET_VALUE) as key:
+        if enabled:
+            reg.SetValueEx(key, AUTOSTART_VALUE, 0, reg.REG_SZ,
+                           command or autostart_command())
+        else:
+            try:
+                reg.DeleteValue(key, AUTOSTART_VALUE)
+            except FileNotFoundError:
+                pass
+
+
+def close_action(close_to_tray, tray_available):
+    """План закрытия окна крестиком: спрятать в трей или выйти совсем."""
+    return "tray" if (close_to_tray and tray_available) else "exit"
+
+
+def make_tray_icon_image(size=64):
+    """Иконка трея кодом: светящаяся лампа на тёмно-зелёном фоне."""
+    if Image is None:
+        return None
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([1, 1, size - 2, size - 2], radius=size // 5,
+                        fill="#0E1A13", outline="#1F3628", width=2)
+    cx, cy = size // 2, int(size * 0.42)
+    for r, col in [(int(size * 0.34), "#17301F"), (int(size * 0.27), "#2F5D50"),
+                   (int(size * 0.20), "#3A6B4E"), (int(size * 0.14), "#7FA98C")]:
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=col)
+    d.ellipse([cx - size // 16, cy - size // 8, cx + size // 32, cy - size // 32],
+              fill="#E7EEE8")
+    d.rectangle([cx - size // 12, int(size * 0.66), cx + size // 12, int(size * 0.74)],
+                fill="#3A6B4E")
+    d.line([cx - size // 5, int(size * 0.84), cx + size // 5, int(size * 0.84)],
+           fill="#3A6B4E", width=max(2, size // 24))
+    return img
 
 
 def load():
@@ -391,6 +490,8 @@ class App(ctk.CTk):
         self.action_btns = {}
         self.effect_btns = {}
         self.preset_btns = {}
+        self.tray_icon = None
+        self._quitting = False
 
         self.title(f"AleievPlay Лампа {VERSION}")
         self.geometry("1120x740")
@@ -434,6 +535,10 @@ class App(ctk.CTk):
         self._dot = self.status_dot.create_oval(2, 2, 12, 12, fill=FAINT, outline="")
         self.status_label = label(right, "Связь не проверялась", 13, MUTED)
         self.status_label.pack(side="left", padx=(0, 18))
+        self.tray_btn = button(right, "В трей", self.hide_to_tray, width=84, size=12)
+        self.tray_btn.pack(side="left", padx=(0, 16))
+        if not TRAY_AVAILABLE:
+            self.tray_btn.configure(state="disabled")
         label(right, "Лампа", 13, MUTED).pack(side="left", padx=(0, 8))
         self.power_switch = ctk.CTkSwitch(
             right, text="", width=52, height=28, command=self.on_power,
@@ -466,6 +571,8 @@ class App(ctk.CTk):
               justify="left").pack(anchor="w", padx=16, pady=(0, 14))
 
     def show_page(self, key):
+        if key == "settings":
+            self.refresh_autostart_switch()
         for k, page in self.pages.items():
             page.pack_forget()
         self.pages[key].pack(fill="both", expand=True)
@@ -794,7 +901,10 @@ class App(ctk.CTk):
 
     # ---------- страница «Настройки» ----------
     def _build_settings_page(self):
-        page = ctk.CTkFrame(self.content, fg_color=BG)
+        page = ctk.CTkScrollableFrame(self.content, fg_color=BG,
+                                      scrollbar_fg_color=BG,
+                                      scrollbar_button_color=PANEL3,
+                                      scrollbar_button_hover_color=ACCENT)
         self.pages["settings"] = page
         c = card(page)
         c.pack(fill="x", pady=(0, 12))
@@ -808,6 +918,26 @@ class App(ctk.CTk):
         button(row, "Экспорт без ключей", self.export_cfg, width=180).pack(side="left", padx=(0, 10))
         button(row, "Импорт из файла", self.import_cfg, width=170).pack(side="left", padx=(0, 10))
         button(row, "Папка бэкапов", self.open_backups, width=160).pack(side="left")
+
+        ct = card(page)
+        ct.pack(fill="x", pady=(0, 12))
+        label(ct, "Трей и автозапуск", 15, TEXT, "bold").pack(
+            anchor="w", padx=18, pady=(14, 4))
+        self.close_to_tray_switch = self._setting_switch_row(
+            ct, "Убирать в трей при закрытии окна",
+            "Крестик прячет окно в трей у часов: программа и webhook продолжают "
+            "работать, лампа слышит события. Выход — правый клик по иконке в трее.",
+            self.on_close_to_tray_toggle,
+            enabled=TRAY_AVAILABLE,
+            disabled_hint="Недоступно: не хватает библиотеки трея pystray/Pillow.")
+        self.autostart_switch = self._setting_switch_row(
+            ct, "Автозапуск с Windows",
+            "Программа сама запускается при входе в Windows и сразу слушает "
+            "события. Применяется сразу, без перезапуска.",
+            self.on_autostart_toggle,
+            enabled=is_windows(),
+            disabled_hint="Недоступно: автозапуск работает только на Windows.")
+        label(ct, "", 4).pack(pady=(0, 6))
 
         c2 = card(page)
         c2.pack(fill="x", pady=(0, 12))
@@ -827,6 +957,133 @@ class App(ctk.CTk):
                width=200).pack(anchor="w", padx=18, pady=(0, 16))
         label(page, f"AleievPlay Лампа {VERSION} · webhook http://127.0.0.1:8765/blink",
               11, FAINT).pack(anchor="w", padx=4, pady=(12, 0))
+
+    # ---------- трей и автозапуск ----------
+    def _setting_switch_row(self, parent, title, desc, command,
+                            enabled=True, disabled_hint=""):
+        row = ctk.CTkFrame(parent, fg_color=PANEL)
+        row.pack(fill="x", padx=18, pady=(4, 8))
+        texts = ctk.CTkFrame(row, fg_color=PANEL)
+        texts.pack(side="left", fill="x", expand=True, padx=(0, 16))
+        label(texts, title, 14, TEXT, "bold").pack(anchor="w")
+        label(texts, desc if enabled else desc + " " + disabled_hint,
+              12, MUTED if enabled else FAINT, wraplength=640,
+              justify="left").pack(anchor="w", pady=(2, 0))
+        sw = ctk.CTkSwitch(row, text="", width=52, height=28, command=command,
+                           fg_color=PANEL3, progress_color=ACCENT,
+                           button_color=TEXT, button_hover_color=TEXT)
+        sw.pack(side="right")
+        if not enabled:
+            sw.configure(state="disabled", button_color=FAINT,
+                         button_hover_color=FAINT, fg_color=PANEL2)
+        return sw
+
+    def refresh_autostart_switch(self):
+        """Переключатель автозапуска показывает реальное состояние реестра."""
+        if not hasattr(self, "autostart_switch"):
+            return
+        if is_windows():
+            try:
+                self.cfg["autostart"] = autostart_enabled()
+            except Exception:
+                pass
+        if self.cfg.get("autostart"):
+            self.autostart_switch.select()
+        else:
+            self.autostart_switch.deselect()
+        if hasattr(self, "close_to_tray_switch"):
+            if self.cfg.get("close_to_tray"):
+                self.close_to_tray_switch.select()
+            else:
+                self.close_to_tray_switch.deselect()
+
+    def on_close_to_tray_toggle(self):
+        want = bool(self.close_to_tray_switch.get())
+        if want and not self.ensure_tray():
+            self.close_to_tray_switch.deselect()
+            self.cfg["close_to_tray"] = False
+            self.toast("Трей недоступен на этом компьютере", ok=False)
+            return
+        self.cfg["close_to_tray"] = want
+        if not want:
+            self.stop_tray()
+        self.save_all("Убирать в трей: " + ("включено ✓" if want else "выключено"))
+
+    def on_autostart_toggle(self):
+        want = bool(self.autostart_switch.get())
+        try:
+            set_autostart(want)
+        except Exception as ex:
+            self.refresh_autostart_switch()
+            self.toast("Автозапуск не изменился: " + hint(ex), ok=False)
+            self.log("Автозапуск не изменился: " + hint(ex))
+            return
+        self.cfg["autostart"] = want
+        self.save_all("Автозапуск с Windows: " + ("включён ✓" if want else "выключен"))
+
+    def ensure_tray(self):
+        if self.tray_icon is not None:
+            return True
+        if not TRAY_AVAILABLE:
+            return False
+        try:
+            menu = pystray.Menu(
+                pystray.MenuItem("Открыть",
+                                 lambda icon, item: self.ui_q.put(("tray_show", None)),
+                                 default=True),
+                pystray.MenuItem("Вкл/Выкл лампу",
+                                 lambda icon, item: self.ui_q.put(("tray_power", None))),
+                pystray.MenuItem("Тест события",
+                                 lambda icon, item: self.ui_q.put(("tray_test", None))),
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem("Выход",
+                                 lambda icon, item: self.ui_q.put(("tray_quit", None))),
+            )
+            self.tray_icon = pystray.Icon(
+                "AleievPlayLamp", make_tray_icon_image(),
+                "AleievPlay Лампа", menu)
+            self.tray_icon.run_detached()
+            return True
+        except Exception as ex:
+            self.tray_icon = None
+            self.log("Трей не запустился: " + hint(ex))
+            return False
+
+    def stop_tray(self):
+        if self.tray_icon is not None:
+            try:
+                self.tray_icon.stop()
+            except Exception:
+                pass
+            self.tray_icon = None
+
+    def hide_to_tray(self):
+        if not self.ensure_tray():
+            self.toast("Трей недоступен на этом компьютере", ok=False)
+            return
+        try:
+            self.persist()
+        except Exception:
+            pass
+        self.withdraw()
+        self.log("Окно убрано в трей, программа и webhook работают")
+
+    def show_from_tray(self):
+        self.deiconify()
+        self.lift()
+        self.focus_force()
+
+    def quit_app(self):
+        if self._quitting:
+            return
+        self._quitting = True
+        self.effect_stop.set()
+        try:
+            self.persist()
+        except Exception:
+            pass
+        self.stop_tray()
+        self.destroy()
 
     # ---------- состояние и синхронизация интерфейса ----------
     def lamp_state(self):
@@ -849,6 +1106,7 @@ class App(ctk.CTk):
             self.power_switch.select()
         else:
             self.power_switch.deselect()
+        self.refresh_autostart_switch()
         self._syncing = False
         self.refresh_labels()
         self.refresh_action_btns()
@@ -1014,6 +1272,18 @@ class App(ctk.CTk):
                             text=f"Последний запрос к Tuya: {time.strftime('%H:%M:%S', time.localtime(ts))} — {rtext}")
                 elif kind == "sync":
                     self.sync_ui()
+                elif kind == "tray_show":
+                    self.show_from_tray()
+                elif kind == "tray_power":
+                    if self.power_switch.get():
+                        self.power_switch.deselect()
+                    else:
+                        self.power_switch.select()
+                    self.on_power()
+                elif kind == "tray_test":
+                    self.event_action("тест")
+                elif kind == "tray_quit":
+                    self.quit_app()
                 elif kind == "conn_result":
                     text, ok = payload
                     self.conn_result.configure(
@@ -1497,7 +1767,8 @@ class App(ctk.CTk):
                 "Ключи Tuya и Device ID останутся. Продолжить?"):
             return
         keep = {k: self.cfg[k] for k in
-                ("access_id", "access_secret", "device_id", "region")}
+                ("access_id", "access_secret", "device_id", "region",
+                 "close_to_tray", "autostart")}
         self.cfg = merge_config(keep)
         self.api.c = self.cfg
         save(self.cfg)
@@ -1561,12 +1832,11 @@ class App(ctk.CTk):
         threading.Thread(target=serve, daemon=True).start()
 
     def on_close(self):
-        self.effect_stop.set()
-        try:
-            self.persist()
-        except Exception:
-            pass
-        self.destroy()
+        if close_action(self.cfg.get("close_to_tray"), TRAY_AVAILABLE) == "tray":
+            self.hide_to_tray()
+            if self.winfo_viewable() == 0:
+                return
+        self.quit_app()
 
 
 def main():
